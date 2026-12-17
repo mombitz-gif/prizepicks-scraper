@@ -2,7 +2,7 @@
 
     python tools/scan_game.py <game id> [<game id> ...]
 
-Game ids come from /games/list; NBA and NHL games can be mixed. Prints the plain (not odds-adjusted) lines ranked by the
+Game ids come from /games/list; NBA, NHL, NFL and college football (CFB) games can be mixed. Prints the plain (not odds-adjusted) lines ranked by the
 books' no-vig chance; whole-number lines are scored with pushes removed.
 """
 import os, sys, re, json, math, datetime, subprocess
@@ -28,7 +28,21 @@ STATS = {'NBA': {'points':'Points','rebounds':'Rebounds','assists':'Assists','3 
                  'rebounds & assists':'Rebs+Asts','steals':'Steals','blocks':'Blocked Shots'},
          'NHL': {'shots on goal':'Shots On Goal','points':'Points','assists':'Assists','goals':'Goals',
                  'blocked shots':'Blocked Shots'}}
-COUNT = {'Rebounds','Assists','3-PT Made','Steals','Blocked Shots','Rebs+Asts','Shots On Goal','Goals'}
+STATS['NFL'] = STATS['CFB'] = {'passing yards':'Pass Yards','rushing yards':'Rush Yards','receiving yards':'Receiving Yards',
+                 'receptions':'Receptions','pass attempts':'Pass Attempts','completions':'Pass Completions',
+                 'rush attempts':'Rush Attempts','rushing & receiving yards':'Rush+Rec Yds',
+                 'passing & rushing yards':'Pass+Rush Yds','longest reception':'Longest Reception',
+                 'longest rush':'Longest Rush','longest completion':'Longest Completion','kicking points':'Kicking Points'}
+PATH = {'NBA':'nba', 'NHL':'nhl', 'NFL':'nfl', 'CFB':'ncaaf'}
+# Football yardage spreads, as a share of the mean (a rough fit; used only when the books' line differs from PrizePicks').
+SDF = {'Pass Yards':0.27, 'Pass+Rush Yds':0.27, 'Rush Yards':0.5, 'Receiving Yards':0.6, 'Rush+Rec Yds':0.5,
+       'Longest Reception':0.5, 'Longest Rush':0.6, 'Longest Completion':0.35}
+def slug(lg, team):
+    if team['abbreviation'] in SLUG.get(lg, {}): return SLUG[lg][team['abbreviation']]
+    base = team.get('market') if lg == 'CFB' else team.get('name')
+    return re.sub(r'[^a-z0-9]+', '-', (base or '').lower()).strip('-')
+COUNT = {'Rebounds','Assists','3-PT Made','Steals','Blocked Shots','Rebs+Asts','Shots On Goal','Goals',
+         'Receptions','Pass Attempts','Pass Completions','Rush Attempts','Kicking Points'}
 def q(schema, **p):
     d, e = load_query(schema, {k: str(v) for k, v in p.items()})
     if e: raise SystemExit(e)
@@ -53,10 +67,10 @@ def p_over(stat, m, line, league='NBA'):  # P(X > line)
         for i in range(1, k+1):
             pk *= (i-1+r)/i*(1-pr); s += pk
         return 1-s
-    sd = 1.35*math.sqrt(max(m, 1))
+    sd = max(SDF[stat]*m, 5) if stat in SDF else 1.35*math.sqrt(max(m, 1))
     return 1-norm_cdf((math.floor(line)+0.5-m)/sd)
 def fit(stat, line, p, league='NBA'):
-    lo, hi = 0.01, 120
+    lo, hi = 0.01, 600
     for _ in range(60):
         mid = (lo+hi)/2
         if p_over(stat, mid, line, league) < p: lo = mid
@@ -73,12 +87,13 @@ for t in TEAMS:
     label = f'{away} @ {home}'
     print('\nGAME', label, gid, g['status'], g['start_time'])
     fn = f'{DL}/sao_{lg}_{home}.html'
-    url = f"https://www.scoresandodds.com/{lg.lower()}/{SLUG[lg][home]}-vs-{SLUG[lg][away]}"
+    url = f"https://www.scoresandodds.com/{PATH[lg]}/{slug(lg, g['home_team'])}-vs-{slug(lg, g['away_team'])}"
     code = subprocess.run(['curl','-sL','-m','40','-A','Mozilla/5.0','-o',fn,'-w','%{http_code}',url],capture_output=True,text=True).stdout
     print('odds page', url, code)
     h = open(fn, encoding='utf-8', errors='replace').read()
     m0 = re.search(r'data-key="odds-table--[a-z-]+-p-', h); first = m0.start() if m0 else len(h)
-    hdr = re.findall(r'icn-([a-z0-9]+)\.png" alt', h[:first])[-11:]
+    ncol = len(re.findall(r'<td class="game-odds">', h[first:h.find('</tr>', h.find('data-stat=', first))]))
+    hdr = re.findall(r'icn-([a-z0-9]+)\.png" alt', h[:first])[-(ncol or 11):]
     quotes = {}  # (name, stat) -> list of (book, line, fair_over)
     rows = re.findall(r'<tr class="[^"]*" data-delta="[^"]*" data-name="([^"]+)" data-stat="([^"]+)">(.*?)</tr>', h, re.S)
     byk = {}
