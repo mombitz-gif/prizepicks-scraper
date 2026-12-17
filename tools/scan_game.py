@@ -2,7 +2,7 @@
 
     python tools/scan_game.py <game id> [<game id> ...]
 
-Game ids come from /games/list. Prints the plain (not odds-adjusted) lines ranked by the
+Game ids come from /games/list; NBA and NHL games can be mixed. Prints the plain (not odds-adjusted) lines ranked by the
 books' no-vig chance; whole-number lines are scored with pushes removed.
 """
 import os, sys, re, json, math, datetime, subprocess
@@ -12,19 +12,31 @@ from schema_fields import load_query
 DL = os.environ.get('SCAN_DIR', 'output/scan')
 os.makedirs(DL, exist_ok=True)
 TEAMS = sys.argv[1:]  # team abbreviations, one per game
-SLUG = {'ATL':'hawks','BOS':'celtics','BKN':'nets','CHA':'hornets','CHI':'bulls','CLE':'cavaliers','DAL':'mavericks','DEN':'nuggets','DET':'pistons','GSW':'warriors','GS':'warriors','HOU':'rockets','IND':'pacers','LAC':'clippers','LAL':'lakers','MEM':'grizzlies','MIA':'heat','MIL':'bucks','MIN':'timberwolves','NOP':'pelicans','NYK':'knicks','NY':'knicks','OKC':'thunder','ORL':'magic','PHI':'76ers','PHX':'suns','POR':'trail-blazers','SAC':'kings','SAS':'spurs','TOR':'raptors','UTA':'jazz','WAS':'wizards','WSH':'wizards','DET':'pistons','IND':'pacers','HOU':'rockets','CHI':'bulls','LAC':'clippers','SAS':'spurs','NOP':'pelicans','SAC':'kings','TOR':'raptors','OKC':'thunder','BOS':'celtics','BKN':'nets','DEN':'nuggets','UTA':'jazz','ATL':'hawks','POR':'trail-blazers','MIN':'timberwolves','PHX':'suns'}
-STAT = {'points':'Points','rebounds':'Rebounds','assists':'Assists','3 pointers':'3-PT Made','points & assists':'Pts+Asts',
-        'points & rebounds':'Pts+Rebs','points, rebounds, & assists':'Pts+Rebs+Asts','rebounds & assists':'Rebs+Asts',
-        'steals':'Steals','blocks':'Blocked Shots'}
-COUNT = {'Rebounds','Assists','3-PT Made','Steals','Blocked Shots','Rebs+Asts'}
+SLUG = {'NBA': {'ATL':'hawks','BOS':'celtics','BKN':'nets','CHA':'hornets','CHI':'bulls','CLE':'cavaliers','DAL':'mavericks',
+                'DEN':'nuggets','DET':'pistons','GSW':'warriors','GS':'warriors','HOU':'rockets','IND':'pacers','LAC':'clippers',
+                'LAL':'lakers','MEM':'grizzlies','MIA':'heat','MIL':'bucks','MIN':'timberwolves','NOP':'pelicans','NO':'pelicans',
+                'NYK':'knicks','NY':'knicks','OKC':'thunder','ORL':'magic','PHI':'76ers','PHX':'suns','POR':'trail-blazers',
+                'SAC':'kings','SAS':'spurs','SA':'spurs','TOR':'raptors','UTA':'jazz','UTAH':'jazz','WAS':'wizards','WSH':'wizards'},
+        'NHL': {'ANA':'ducks','BOS':'bruins','BUF':'sabres','CGY':'flames','CAR':'hurricanes','CHI':'blackhawks','COL':'avalanche',
+                'CBJ':'blue-jackets','DAL':'stars','DET':'red-wings','EDM':'oilers','FLA':'panthers','LA':'kings','LAK':'kings',
+                'MIN':'wild','MTL':'canadiens','NSH':'predators','NJ':'devils','NJD':'devils','NYI':'islanders','NYR':'rangers',
+                'OTT':'senators','PHI':'flyers','PIT':'penguins','SJ':'sharks','SJS':'sharks','SEA':'kraken','STL':'blues',
+                'TB':'lightning','TBL':'lightning','TOR':'maple-leafs','UTA':'mammoth','VAN':'canucks','VGK':'golden-knights',
+                'WSH':'capitals','WPG':'jets'}}
+STATS = {'NBA': {'points':'Points','rebounds':'Rebounds','assists':'Assists','3 pointers':'3-PT Made',
+                 'points & assists':'Pts+Asts','points & rebounds':'Pts+Rebs','points, rebounds, & assists':'Pts+Rebs+Asts',
+                 'rebounds & assists':'Rebs+Asts','steals':'Steals','blocks':'Blocked Shots'},
+         'NHL': {'shots on goal':'Shots On Goal','points':'Points','assists':'Assists','goals':'Goals',
+                 'blocked shots':'Blocked Shots'}}
+COUNT = {'Rebounds','Assists','3-PT Made','Steals','Blocked Shots','Rebs+Asts','Shots On Goal','Goals'}
 def q(schema, **p):
     d, e = load_query(schema, {k: str(v) for k, v in p.items()})
     if e: raise SystemExit(e)
     return d
-def board(gid):
+def board(gid, league):
     out, page = [], 1
     while True:
-        r = api.projections_list(**q(schemas.ProjectionsListSchema, league='NBA', game=gid, odds_type='standard', page=page))
+        r = api.projections_list(**q(schemas.ProjectionsListSchema, league=league, game=gid, odds_type='standard', page=page))
         out += r['projections']
         if page >= ((r.get('pagination') or {}).get('total_pages') or 1): return out
         page += 1
@@ -34,8 +46,8 @@ def imp(o):
     v = int(o)
     return 100/(v+100) if v > 0 else -v/(-v+100)
 def norm_cdf(x): return 0.5*(1+math.erf(x/math.sqrt(2)))
-def p_over(stat, m, line):  # P(X > line)
-    if stat in COUNT:
+def p_over(stat, m, line, league='NBA'):  # P(X > line)
+    if stat in COUNT or league == 'NHL':
         k = math.floor(line); r = m/0.3; pr = r/(r+m)
         pk = pr**r; s = pk
         for i in range(1, k+1):
@@ -43,11 +55,11 @@ def p_over(stat, m, line):  # P(X > line)
         return 1-s
     sd = 1.35*math.sqrt(max(m, 1))
     return 1-norm_cdf((math.floor(line)+0.5-m)/sd)
-def fit(stat, line, p):
+def fit(stat, line, p, league='NBA'):
     lo, hi = 0.01, 120
     for _ in range(60):
         mid = (lo+hi)/2
-        if p_over(stat, mid, line) < p: lo = mid
+        if p_over(stat, mid, line, league) < p: lo = mid
         else: hi = mid
     return (lo+hi)/2
 now = datetime.datetime.now(datetime.UTC)
@@ -56,15 +68,16 @@ results = []
 for t in TEAMS:
     gid = t
     g = api.games_details(**q(schemas.GameSchema, game=gid))
+    lg = g['league']; STAT = STATS[lg]
     home, away = g['home_team']['abbreviation'], g['away_team']['abbreviation']
     label = f'{away} @ {home}'
     print('\nGAME', label, gid, g['status'], g['start_time'])
-    fn = f'{DL}/sao_{home}.html'
-    url = f"https://www.scoresandodds.com/nba/{SLUG[home]}-vs-{SLUG[away]}"
+    fn = f'{DL}/sao_{lg}_{home}.html'
+    url = f"https://www.scoresandodds.com/{lg.lower()}/{SLUG[lg][home]}-vs-{SLUG[lg][away]}"
     code = subprocess.run(['curl','-sL','-m','40','-A','Mozilla/5.0','-o',fn,'-w','%{http_code}',url],capture_output=True,text=True).stdout
     print('odds page', url, code)
     h = open(fn, encoding='utf-8', errors='replace').read()
-    first = h.find('data-key="odds-table--points')
+    m0 = re.search(r'data-key="odds-table--[a-z-]+-p-', h); first = m0.start() if m0 else len(h)
     hdr = re.findall(r'icn-([a-z0-9]+)\.png" alt', h[:first])[-11:]
     quotes = {}  # (name, stat) -> list of (book, line, fair_over)
     rows = re.findall(r'<tr class="[^"]*" data-delta="[^"]*" data-name="([^"]+)" data-stat="([^"]+)">(.*?)</tr>', h, re.S)
@@ -85,7 +98,7 @@ for t in TEAMS:
             try: io, iu = imp(o1), imp(o2)
             except ValueError: continue
             quotes.setdefault((n, STAT[s]), []).append((b, float(v1[1]), io/(io+iu)))
-    for p in board(gid):
+    for p in board(gid, lg):
         if p['player'].get('is_combo'): continue
         name = p['player']['name']; st = p['stat_type']; L = float(p['line_score'])
         qs = quotes.get((name.lower(), st))
@@ -94,16 +107,16 @@ for t in TEAMS:
         if exact:
             po = sum(x[2] for x in exact)/len(exact); pu = 1-po; pp = 0; how = f'{len(exact)} books same line'
         else:
-            ms = [fit(st, x[1], x[2]) for x in qs]; m = sum(ms)/len(ms)
-            po = p_over(st, m, L)
+            ms = [fit(st, x[1], x[2], lg) for x in qs]; m = sum(ms)/len(ms)
+            po = p_over(st, m, L, lg)
             if L == int(L):
-                pu = 1-p_over(st, m, L-1); pp = 1-po-pu
+                pu = 1-p_over(st, m, L-1, lg); pp = 1-po-pu
             else:
                 pu = 1-po; pp = 0
             how = f'{len(qs)} books at ' + ','.join(sorted({f"{x[1]:g}" for x in qs}))
         cond_o = po/(po+pu); cond_u = pu/(po+pu)
         side, pr = ('More', cond_o) if cond_o >= cond_u else ('Less', cond_u)
-        results.append(dict(game=label, start=g['start_time'], player=name, team=p['player']['team']['abbreviation'], stat=st, line=L,
+        results.append(dict(league=lg, game=label, start=g['start_time'], player=name, team=p['player']['team']['abbreviation'], stat=st, line=L,
                             side=side, prob=pr, push=pp, adj=bool(p.get('has_adjusted_odds')), how=how))
 results.sort(key=lambda r: -r['prob'])
 json.dump(results, open(f'{DL}/scan_'+'_'.join(TEAMS)+'.json','w'), indent=1)
