@@ -47,10 +47,10 @@ def q(schema, **p):
     d, e = load_query(schema, {k: str(v) for k, v in p.items()})
     if e: raise SystemExit(e)
     return d
-def board(gid, league):
+def board(gid, league, odds_type='standard'):
     out, page = [], 1
     while True:
-        r = api.projections_list(**q(schemas.ProjectionsListSchema, league=league, game=gid, odds_type='standard', page=page))
+        r = api.projections_list(**q(schemas.ProjectionsListSchema, league=league, game=gid, odds_type=odds_type, page=page))
         out += r['projections']
         if page >= ((r.get('pagination') or {}).get('total_pages') or 1): return out
         page += 1
@@ -78,7 +78,7 @@ def fit(stat, line, p, league='NBA'):
     return (lo+hi)/2
 now = datetime.datetime.now(datetime.UTC)
 print('now', now.strftime('%H:%M UTC'))
-results = []
+results, demons = [], []
 for t in TEAMS:
     gid = t
     g = api.games_details(**q(schemas.GameSchema, game=gid))
@@ -133,8 +133,24 @@ for t in TEAMS:
         side, pr = ('More', cond_o) if cond_o >= cond_u else ('Less', cond_u)
         results.append(dict(league=lg, game=label, start=g['start_time'], player=name, team=p['player']['team']['abbreviation'], stat=st, line=L,
                             side=side, prob=pr, push=pp, adj=bool(p.get('has_adjusted_odds')), how=how))
+    # Demons (red face) are More only. Books rarely post their number, so most are estimated from the main line.
+    for p in board(gid, lg, 'demon'):
+        if p['player'].get('is_combo'): continue
+        name = p['player']['name']; st = p['stat_type']; L = float(p['line_score'])
+        qs = quotes.get((name.lower(), st))
+        if not qs: continue
+        exact = [x for x in qs if x[1] == L]
+        if exact:
+            pr, pp, how = sum(x[2] for x in exact)/len(exact), 0, f'{len(exact)} books same line'
+        else:
+            m = sum(fit(st, x[1], x[2], lg) for x in qs)/len(qs); po = p_over(st, m, L, lg)
+            pp = p_over(st, m, L-1, lg) - po if L == int(L) else 0
+            pr = po/(1-pp); how = f'estimated from {len(qs)} books at ' + ','.join(sorted({f"{x[1]:g}" for x in qs}))
+        demons.append(dict(league=lg, game=label, start=g['start_time'], player=name, stat=st, line=L, side='More',
+                           prob=pr, push=pp, how=how))
 results.sort(key=lambda r: -r['prob'])
-json.dump(results, open(f'{DL}/scan_'+'_'.join(TEAMS)+'.json','w'), indent=1)
+demons.sort(key=lambda r: -r['prob'])
+json.dump({'standard': results, 'demon': demons}, open(f'{DL}/scan_'+'_'.join(TEAMS)+'.json','w'), indent=1)
 print('\nPLAIN (not odds-adjusted), top by books %:')
 for r in [r for r in results if not r['adj']][:25]:
     print(f"{r['prob']:.3f} {r['game']:10} {r['player']:22} {r['stat']:14} {r['side']:4} {r['line']:g}  push {r['push']:.2f} | {r['how']}")
@@ -142,3 +158,6 @@ print('\nODDS-ADJUSTED, top:')
 for r in [r for r in results if r['adj']][:12]:
     print(f"{r['prob']:.3f} {r['game']:10} {r['player']:22} {r['stat']:14} {r['side']:4} {r['line']:g} | {r['how']}")
 print('counts: plain', sum(not r['adj'] for r in results), 'adjusted', sum(r['adj'] for r in results))
+print('\nDEMONS (red face, More only), top by estimated chance:')
+for r in demons[:10]:
+    print(f"{r['prob']:.3f} {r['game']:10} {r['player']:22} {r['stat']:14} More {r['line']:g}  push {r['push']:.2f} | {r['how']}")
