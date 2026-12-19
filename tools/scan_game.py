@@ -140,8 +140,8 @@ for t in TEAMS:
         qs = quotes.get((name.lower(), st))
         if not qs: continue
         exact = [x for x in qs if x[1] == L]
-        if exact:
-            pr, pp, how = sum(x[2] for x in exact)/len(exact), 0, f'{len(exact)} books same line'
+        if len(exact) >= 3:  # one or two books alone at a demon number proved unreliable (Dec 18: 0 of 5)
+            pr, pp, how = sum(x[2] for x in exact)/len(exact), 0, f'{len(exact)} books same line (' + ','.join(x[0] for x in exact) + ')'
         else:
             m = sum(fit(st, x[1], x[2], lg) for x in qs)/len(qs); po = p_over(st, m, L, lg)
             pp = p_over(st, m, L-1, lg) - po if L == int(L) else 0
